@@ -405,7 +405,7 @@ elif page == "Notebook model":
             fig.update_layout(showlegend=False, yaxis_title="Mean absolute error ($)", xaxis_title="")
             show_chart(fig, "model_mae")
     st.info("Interpretation: the notebook’s random forest has substantially stronger test-set fit and lower typical absolute error. R² and MAE are different metrics with different units; compare models within each metric. The analysis is predictive and does not establish that a field causes salary differences.")
-    st.caption("Notebook caveat: categories were one-hot encoded, and the saved Random Forest artifact is available in the project. The dashboard reports the notebook’s evaluation results rather than offering employee-level predictions.")
+    st.caption("Notebook caveat: categories were one-hot encoded. The dashboard reports the notebook’s evaluation results; it does not load the saved model artifact or offer employee-level predictions.")
 
 st.divider()
 st.caption("Compensation figures are descriptive summaries of the supplied records. Differences reflect the selected mix of departments, divisions, grades and pay components.")
