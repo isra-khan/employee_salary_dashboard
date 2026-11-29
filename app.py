@@ -345,9 +345,9 @@ elif page == "Pay structure":
         totals = pd.DataFrame({"Component": ["Base salary", "Overtime", "Longevity"],
                                "Total": [filtered[c].sum() for c in ["Base_Salary", "Overtime_Pay", "Longevity_Pay"]]})
         fig = px.pie(totals, names="Component", values="Total", hole=.62,
-                     color="Component", color_discrete_sequence=[GREEN, GOLD, CORAL],
-                     hover_data={"Total": ":$,.0f"})
+                     color="Component", color_discrete_sequence=[GREEN, GOLD, CORAL])
         fig.update_traces(textposition="inside", textinfo="percent", hole=0.62)
+        fig.update_traces(hovertemplate="%{label}<br>$%{value:,.0f} (%{percent})<extra></extra>")
         chart_layout(fig, 390)
         fig.add_annotation(text=f"{money(filtered['Total_Compensation'].sum() / 1_000_000, 1)}M<br><sup>Total pay</sup>",
                            x=.5, y=.5, showarrow=False, font=dict(size=18, color=INK))
