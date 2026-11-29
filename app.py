@@ -3,6 +3,8 @@ from pathlib import Path
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from salary_model import load_model_artifacts as load_salary_model_artifacts
+from salary_model import predict_base_salary
 
 
 st.set_page_config(
@@ -35,6 +37,11 @@ def load_data(path: str) -> tuple[pd.DataFrame, int, int, int]:
     )
     cleaned["Supplemental_Pay"] = cleaned["Overtime_Pay"] + cleaned["Longevity_Pay"]
     return cleaned, source_rows, duplicate_rows, missing_grades
+
+
+@st.cache_resource(show_spinner="Loading the saved salary model…")
+def load_model_artifacts():
+    return load_salary_model_artifacts()
 
 
 def money(value: float, decimals: int = 0) -> str:
@@ -110,7 +117,7 @@ with st.sidebar:
     st.caption("A visual guide to public-sector salaries and pay components.")
     page = st.radio(
         "Explore",
-        ["Overview", "Departments", "Pay structure", "Employee records", "Notebook model"],
+        ["Overview", "Departments", "Pay structure", "Employee records", "Salary prediction"],
         label_visibility="collapsed",
     )
     st.divider()
@@ -371,41 +378,99 @@ elif page == "Employee records":
         st.write(f"There were **{missing_grades}** missing grade values; they were filled with the most frequent grade, following the notebook’s preprocessing step. Salary and pay fields had no missing values.")
         st.write("Total compensation is calculated as base salary + overtime pay + longevity pay. The source contains no employee names or time dimension, so records are shown without person-level identifiers or trends over time.")
 
-elif page == "Notebook model":
+elif page == "Salary prediction":
     metrics(filtered)
     st.write("")
-    st.subheader("The notebook’s salary prediction comparison")
-    st.markdown("The notebook predicts **base salary** from the available pay and employee-category fields using a fixed 80/20 train/test split. These are the reported test-set metrics from the notebook, not metrics recomputed for the current sidebar selection.")
-    model_metrics = pd.DataFrame({
-        "Model": ["Linear regression", "Ridge regression", "Random forest"],
-        "R²": [0.4394, 0.4393, 0.8753],
-        "Mean absolute error": [15658.07, 15658.82, 6460.08],
-    })
+    st.subheader("Employee salary prediction")
+    st.markdown("Choose a model and enter employee/job/pay details to estimate **base salary**. The models are trained with the notebook’s 80/20 split and preprocessing sequence.")
+    try:
+        salary_models, salary_scaler, model_metadata = load_model_artifacts()
+    except Exception as exc:
+        st.error(f"Could not load trained model files: {exc}. Run `python train_models.py` to create them.")
+        st.stop()
+
+    model_metrics = pd.DataFrame([
+        {"Model": model_name, "R²": scores["r2"], "Mean absolute error": scores["mae"]}
+        for model_name, scores in model_metadata["metrics"].items()
+    ])
     left, right = st.columns([.8, 1.2])
     with left:
         st.dataframe(model_metrics, hide_index=True, use_container_width=True,
                      column_config={"R²": st.column_config.NumberColumn(format="%.4f"),
                                     "Mean absolute error": st.column_config.NumberColumn(format="$%.0f")})
-        st.metric("Random forest MAE improvement", f"{(1 - 6460.0830 / 15658.0716):.1%}", "vs linear regression")
+        mae_by_model = model_metrics.set_index("Model")["Mean absolute error"]
+        if "Linear Regression" in mae_by_model and "Random Forest" in mae_by_model:
+            improvement = 1 - mae_by_model["Random Forest"] / mae_by_model["Linear Regression"]
+            st.metric("Random Forest MAE improvement", f"{improvement:.1%}", "vs Linear Regression")
     with right:
         st.subheader("Test-set performance")
         r2_col, mae_col = st.columns(2)
         with r2_col:
             fig = px.bar(model_metrics, x="Model", y="R²", color="Model", text="R²",
-                         color_discrete_sequence=["#9BB3AA", "#B8C9C2", GREEN])
+                         color_discrete_sequence=["#718DC4", GREEN])
             fig.update_traces(texttemplate="%{text:.3f}", textposition="outside")
             chart_layout(fig, 320)
             fig.update_layout(showlegend=False, yaxis_title="R²", xaxis_title="")
             show_chart(fig, "model_r2")
         with mae_col:
             fig = px.bar(model_metrics, x="Model", y="Mean absolute error", color="Model", text="Mean absolute error",
-                         color_discrete_sequence=["#9BB3AA", "#B8C9C2", GREEN])
+                         color_discrete_sequence=["#718DC4", GREEN])
             fig.update_traces(texttemplate="$%{text:,.0f}", textposition="outside")
             chart_layout(fig, 320)
             fig.update_layout(showlegend=False, yaxis_title="Mean absolute error ($)", xaxis_title="")
             show_chart(fig, "model_mae")
-    st.info("Interpretation: the notebook’s random forest has substantially stronger test-set fit and lower typical absolute error. R² and MAE are different metrics with different units; compare models within each metric. The analysis is predictive and does not establish that a field causes salary differences.")
-    st.caption("Notebook caveat: categories were one-hot encoded. The dashboard reports the notebook’s evaluation results; it does not load the saved model artifact or offer employee-level predictions.")
+    st.caption(f"Evaluation uses {model_metadata['test_rows']:,} held-out records from a fixed 80/20 split (random state 42). Compare models within each metric; R² and MAE have different units.")
+
+    st.divider()
+    st.subheader("Random Forest salary estimate")
+    st.caption("Both models are trained and compared above. Predictions use Random Forest because it performed better on the notebook’s holdout data. Inputs follow the notebook’s Grade encoding, one-hot category columns, and training-fitted scaler.")
+    prediction_department = st.selectbox("Department", sorted(df["Department_Name"].unique()), key="prediction_department")
+    prediction_divisions = sorted(df.loc[df["Department_Name"] == prediction_department, "Division"].unique())
+    prediction_division = st.selectbox("Division", prediction_divisions, key="prediction_division")
+    p1, p2, p3 = st.columns(3)
+    with p1:
+        prediction_gender = st.selectbox("Gender", sorted(df["Gender"].unique()), key="prediction_gender")
+    with p2:
+        prediction_grade = st.selectbox("Grade", sorted(df["Grade"].astype(str).unique()), key="prediction_grade")
+    with p3:
+        prediction_overtime = st.number_input(
+            "Annual overtime pay",
+            min_value=0.0,
+            max_value=float(df["Overtime_Pay"].max()),
+            value=float(df["Overtime_Pay"].median()),
+            step=500.0,
+            format="%.2f",
+        )
+    prediction_longevity = st.number_input(
+        "Annual longevity pay",
+        min_value=0.0,
+        max_value=float(df["Longevity_Pay"].max()),
+        value=float(df["Longevity_Pay"].median()),
+        step=100.0,
+        format="%.2f",
+    )
+    if st.button("Predict base salary", type="primary", key="predict_salary"):
+        try:
+            predicted_salary = predict_base_salary(
+                df,
+                salary_models["Random Forest"],
+                salary_scaler,
+                model_metadata,
+                prediction_department,
+                prediction_division,
+                prediction_gender,
+                prediction_grade,
+                prediction_overtime,
+                prediction_longevity,
+            )
+            st.metric("Random Forest estimated base salary", money(predicted_salary))
+            st.caption(
+                f"With the entered supplemental pay, model-estimated total compensation is "
+                f"{money(predicted_salary + prediction_overtime + prediction_longevity)}. "
+                "This is a model estimate, not an official salary determination."
+            )
+        except Exception as exc:
+            st.error(f"Could not load or run the saved model: {exc}")
 
 st.divider()
 st.caption("Compensation figures are descriptive summaries of the supplied records. Differences reflect the selected mix of departments, divisions, grades and pay components.")
